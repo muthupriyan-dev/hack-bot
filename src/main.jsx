@@ -5,10 +5,11 @@ import 'highlight.js/styles/github-dark.css';
 import './styles.css';
 import './polish.css';
 
-const savedTheme = localStorage.getItem('hackbot-theme');
+let savedTheme = null;
+try { savedTheme = localStorage.getItem('hackbot-theme'); } catch { /* storage blocked */ }
 document.documentElement.dataset.theme = savedTheme === 'dark' ? 'dark' : 'light';
 
-if ('serviceWorker' in navigator) {
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').catch((error) => {
       console.error('Offline support could not be enabled.', error);

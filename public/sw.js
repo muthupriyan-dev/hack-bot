@@ -1,4 +1,4 @@
-const CACHE_NAME = 'hackbot-shell-v3';
+const CACHE_NAME = 'hackbot-shell-v4';
 const APP_SHELL = ['/', '/index.html', '/manifest.webmanifest'];
 
 self.addEventListener('install', (event) => {

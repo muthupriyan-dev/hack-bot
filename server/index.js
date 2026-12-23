@@ -20,8 +20,10 @@ const aiClient = apiKey
   : null;
 
 app.disable('x-powered-by');
+// Render sits behind a proxy; this lets the rate limit work per visitor.
+app.set('trust proxy', 1);
 app.use(helmet());
-app.use(express.json({ limit: '1mb', strict: true }));
+app.use(express.json({ limit: '2mb', strict: true }));
 
 const chatLimiter = rateLimit({
   windowMs: 60_000,
@@ -35,7 +37,14 @@ app.get('/api/health', (_request, response) => {
   response.json({ status: 'ok', aiConfigured: Boolean(aiClient) });
 });
 
-app.post('/api/chat', chatLimiter, async (request, response) => {
+// Optional password so strangers cannot spend your AI credits.
+const accessCode = process.env.ACCESS_CODE?.trim();
+function requireAccessCode(request, response, next) {
+  if (!accessCode || request.get('x-access-code') === encodeURIComponent(accessCode)) return next();
+  response.status(401).json({ error: 'A correct access code is required.' });
+}
+
+app.post('/api/chat', chatLimiter, requireAccessCode, async (request, response) => {
   const { messages } = request.body || {};
   if (!Array.isArray(messages) || messages.length < 1 || messages.length > MAX_MESSAGES) {
     response.status(400).json({ error: `messages must contain between 1 and ${MAX_MESSAGES} items.` });
@@ -55,7 +64,7 @@ app.post('/api/chat', chatLimiter, async (request, response) => {
   }
 
   if (!aiClient) {
-    response.status(503).json({ error: 'Live AI is not configured. Add ABLITERATION_API_KEY to the backend .env file.' });
+    response.status(503).json({ error: 'Live AI is not configured. Set AI_API_KEY or ABLITERATION_API_KEY on the server.' });
     return;
   }
 
@@ -91,7 +100,7 @@ app.post('/api/chat', chatLimiter, async (request, response) => {
       return;
     }
     if (status === 401 || status === 403) {
-      response.status(502).json({ error: 'The AI provider rejected the backend API key. Check ABLITERATION_API_KEY.' });
+      response.status(502).json({ error: 'The AI provider rejected the backend API key. Check the API key on the server.' });
       return;
     }
     if (error?.name === 'APIConnectionTimeoutError') {

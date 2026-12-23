@@ -63,16 +63,3 @@ export async function deleteConversation(id) {
     };
   });
 }
-
-const PROGRESS_KEY = 'hackbot-progress';
-export function getProgress() {
-  try {
-    return JSON.parse(localStorage.getItem(PROGRESS_KEY) || '{"completed":[],"quizHistory":[]}');
-  } catch {
-    return { completed: [], quizHistory: [] };
-  }
-}
-
-export function saveProgress(progress) {
-  localStorage.setItem(PROGRESS_KEY, JSON.stringify(progress));
-}

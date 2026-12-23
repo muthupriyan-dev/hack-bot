@@ -27,6 +27,24 @@ const newConversation = () => ({
   updatedAt: Date.now(),
 });
 
+function readStorage(key) {
+  try { return localStorage.getItem(key) || ''; } catch { return ''; }
+}
+
+function writeStorage(key, value) {
+  try { localStorage.setItem(key, value); } catch { /* storage blocked */ }
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    window.alert('Copy failed. Long-press the text to copy it.');
+    return false;
+  }
+}
+
 async function readJsonResponse(response) {
   try {
     return await response.json();
@@ -51,7 +69,7 @@ function App() {
     const nextTheme = theme === 'light' ? 'dark' : 'light';
     setTheme(nextTheme);
     document.documentElement.dataset.theme = nextTheme;
-    localStorage.setItem('hackbot-theme', nextTheme);
+    writeStorage('hackbot-theme', nextTheme);
   };
 
   const refreshConversations = useCallback(async () => {
@@ -64,7 +82,9 @@ function App() {
 
   useEffect(() => {
     refreshConversations();
-    fetch('/api/health')
+    let timer;
+    // Retry until the server answers (free hosts can take a while to wake up).
+    const check = () => fetch('/api/health')
       .then((response) => response.ok ? response.json() : Promise.reject(new Error('Backend is unavailable')))
       .then((data) => {
         setServerOnline(true);
@@ -73,8 +93,10 @@ function App() {
       .catch(() => {
         setServerOnline(false);
         setApiOnline(false);
+        timer = setTimeout(check, 5000);
       });
-    return () => clearTimeout(refreshTimer.current);
+    check();
+    return () => clearTimeout(timer);
   }, [refreshConversations]);
 
   useEffect(() => {
@@ -136,30 +158,23 @@ function App() {
 
   const requestReply = async (chat) => {
     const { id, messages } = chat;
-    if (!apiOnline) {
-      const now = latest.current.get(id);
-      if (deleted.current.has(id) || !now?.messages.length) return;
-      await persistConversation({
-        ...now,
-        messages: [
-          ...messages,
-          {
-            role: 'assistant',
-            content: 'Demo mode is active. Live AI replies need an API key, but your messages are working and are saved locally.',
-          },
-        ],
-        updatedAt: Date.now(),
-      });
-      return;
-    }
     setPending((ids) => [...ids, id]);
     setNotice('');
     try {
-      const response = await fetch('/api/chat', {
+      const body = JSON.stringify({ messages: messages.filter((m) => !m.content.startsWith('Demo mode is active.')).slice(-40).map((m) => ({ role: m.role, content: m.content.slice(0, 8000) })) });
+      const send = () => fetch('/api/chat', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: messages.slice(-40).map((m) => ({ role: m.role, content: m.content.slice(0, 8000) })) }),
+        headers: { 'Content-Type': 'application/json', 'x-access-code': encodeURIComponent(readStorage('hackbot-code')) },
+        body,
       });
+      let response = await send();
+      if (response.status === 401) {
+        const code = window.prompt('Enter the access code');
+        if (code) {
+          writeStorage('hackbot-code', code.trim());
+          response = await send();
+        }
+      }
       const data = await readJsonResponse(response);
       if (!response.ok) throw new Error(data.error || 'The AI service could not complete this request.');
       const now = latest.current.get(id);
@@ -198,6 +213,7 @@ function App() {
 
   const onDeleteChat = async (event, id) => {
     event.stopPropagation();
+    if (!window.confirm('Delete this chat?')) return;
     try {
       deleted.current.add(id);
       await deleteConversation(id);
@@ -221,10 +237,11 @@ function App() {
         <div className="history-head"><span className="side-label">RECENT CHATS</span><button className="icon-btn tiny" onClick={refreshConversations} aria-label="Refresh chats"><History size={15} /></button></div>
         <div className="history-search"><Search size={14} /><input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Search conversations" aria-label="Search conversations" /></div>
         <div className="history-list">
-          {filteredConversations.slice(0, 12).map((chat) => (
-            <button key={chat.id} className={`history-item ${conversation?.id === chat.id ? 'history-active' : ''}`} onClick={() => selectConversation(chat)}>
-              <MessageSquare size={14} /><span>{chat.title}</span><span role="button" tabIndex={0} className="delete-chat" aria-label={`Delete ${chat.title}`} onClick={(event) => onDeleteChat(event, chat.id)} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); onDeleteChat(event, chat.id); } }}><Trash2 size={14} /></span>
-            </button>
+          {filteredConversations.map((chat) => (
+            <div key={chat.id} className={`history-item ${conversation?.id === chat.id ? 'history-active' : ''}`}>
+              <button type="button" className="history-open" onClick={() => selectConversation(chat)}><MessageSquare size={14} /><span>{chat.title}</span></button>
+              <button type="button" className="delete-chat" aria-label={`Delete ${chat.title}`} onClick={(event) => onDeleteChat(event, chat.id)}><Trash2 size={14} /></button>
+            </div>
           ))}
           {!filteredConversations.length && <div className="empty-history">{filter ? 'No matching conversations' : 'Your saved conversations will appear here.'}</div>}
         </div>
@@ -258,7 +275,7 @@ function App() {
             onNewChat={openNewChat}
             onSend={sendMessage}
             onClear={async () => {
-              if (!conversation) return;
+              if (!conversation?.messages.length || !window.confirm('Clear all messages in this chat?')) return;
               const cleared = { ...conversation, messages: [], updatedAt: Date.now() };
               await persistConversation(cleared);
             }}
@@ -303,7 +320,7 @@ function ChatView({ conversation, initialPrompt, clearInitialPrompt, onRename, o
     <div className="welcome-emblem"><Sparkles size={22} /></div><div className="eyebrow">YOUR AI ASSISTANT</div><h1>How can I<br /><span>help you?</span></h1><p>Ask me anything.</p>
     
     <ChatComposer input={input} setInput={setInput} submit={submit} sending={sending} emptyState />
-    {!apiOnline && <div className="chat-unavailable"><WifiOff size={14} /> Demo mode: typing and saved conversations are enabled.</div>}
+    {!apiOnline && <div className="chat-unavailable"><WifiOff size={14} /> AI is not connected yet. Replies will not work.</div>}
   </div>;
 
   return <div className="chat-screen">
@@ -318,17 +335,18 @@ function ChatView({ conversation, initialPrompt, clearInitialPrompt, onRename, o
   </div>;
 }
 
-function ChatComposer({ input, setInput, submit, sending, disabled, emptyState }) {
+function ChatComposer({ input, setInput, submit, sending, emptyState }) {
+  const touch = window.matchMedia('(pointer: coarse)').matches;
   return <form className={`composer ${emptyState ? 'composer-empty' : ''}`} onSubmit={submit}>
-    <textarea value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); submit(event); } }} placeholder={disabled ? 'AI chat is unavailable until configured' : 'Type your message...'} rows={2} disabled={disabled || sending} aria-label="Message HACKBOT" />
-    <div className="composer-bottom"><span><span className="composer-key">↵</span> to send <span className="composer-key">⇧ ↵</span> new line</span><button type="submit" className="send-button" disabled={disabled || sending || !input.trim()} aria-label="Send message">{sending ? <div className="mini-spinner" /> : <Send size={16} />}</button></div>
+    <textarea value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !touch && !event.nativeEvent.isComposing) { event.preventDefault(); submit(event); } }} placeholder="Type your message..." rows={2} maxLength={8000} disabled={sending} aria-label="Message HACKBOT" />
+    <div className="composer-bottom"><span>{touch ? 'Tap the send button to send' : 'Enter to send · Shift+Enter for new line'}</span><button type="submit" className="send-button" disabled={sending || !input.trim()} aria-label="Send message">{sending ? <div className="mini-spinner" /> : <Send size={16} />}</button></div>
   </form>;
 }
 
 function Message({ message }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
-    await navigator.clipboard.writeText(message.content);
+    if (!(await copyText(message.content))) return;
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };
@@ -341,7 +359,7 @@ function Message({ message }) {
         const rawCode = String(children).replace(/\n$/, '');
         if (!className && !String(children).includes('\n')) return <code {...props}>{children}</code>;
         const highlighted = language && hljs.getLanguage(language) ? hljs.highlight(rawCode, { language }).value : hljs.highlightAuto(rawCode).value;
-        return <div className="code-block"><div className="code-head"><span>{language || 'code'}</span><button onClick={() => navigator.clipboard.writeText(rawCode)}><Copy size={12} /> Copy</button></div><pre><code dangerouslySetInnerHTML={{ __html: highlighted }} /></pre></div>;
+        return <div className="code-block"><div className="code-head"><span>{language || 'code'}</span><button onClick={() => copyText(rawCode)}><Copy size={12} /> Copy</button></div><pre><code dangerouslySetInnerHTML={{ __html: highlighted }} /></pre></div>;
       },
     }}>{message.content}</ReactMarkdown></div>{message.role === 'assistant' && <button className="copy-response" onClick={copy} aria-label="Copy response">{copied ? <Check size={13} /> : <Copy size={13} />} {copied ? 'Copied' : 'Copy'}</button>}</div>
   </div>;

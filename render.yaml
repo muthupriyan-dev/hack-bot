@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: hackbot
+    runtime: node
+    plan: free
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npm run server
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: ABLITERATION_API_KEY
+        sync: false
+      - key: ACCESS_CODE
+        sync: false
