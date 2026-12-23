@@ -1050,3 +1050,4 @@ textarea:focus-visible {
 .history-open { flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 8px; border: 0; padding: 0; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .history-open svg { flex-shrink: 0; }
 .delete-chat, .history-item:hover .delete-chat { opacity: .75; border: 0; background: transparent; padding: 6px; cursor: pointer; }
+.toast { background: #fff !important; color: #8a1c12 !important; }

@@ -79,7 +79,8 @@ app.post('/api/chat', chatLimiter, requireAccessCode, async (request, response) 
         ...messages,
       ],
       temperature: 0.4,
-      max_tokens: 1200,
+      max_tokens: 4096,
+      ...(process.env.AI_BASE_URL ? {} : { reasoning_effort: 'none' }),
     });
     const reply = completion.choices[0]?.message?.content;
     if (typeof reply !== 'string' || !reply.trim() || reply.length > 30_000) {
