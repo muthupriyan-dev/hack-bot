@@ -1,0 +1,123 @@
+import 'dotenv/config';
+import express from 'express';
+import helmet from 'helmet';
+import { rateLimit } from 'express-rate-limit';
+import OpenAI from 'openai';
+import { fileURLToPath } from 'node:url';
+
+const app = express();
+const port = Number(process.env.PORT || 3001);
+const MAX_MESSAGES = 40;
+const MAX_MESSAGE_LENGTH = 8000;
+const apiKey = (process.env.AI_API_KEY || process.env.ABLITERATION_API_KEY)?.trim();
+const aiClient = apiKey
+  ? new OpenAI({
+      apiKey,
+      baseURL: process.env.AI_BASE_URL || 'https://api.abliteration.ai/v1',
+      timeout: 30_000,
+      maxRetries: 0,
+    })
+  : null;
+
+app.disable('x-powered-by');
+app.use(helmet());
+app.use(express.json({ limit: '1mb', strict: true }));
+
+const chatLimiter = rateLimit({
+  windowMs: 60_000,
+  limit: 10,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: 'Too many chat requests. Please wait a minute and try again.' },
+});
+
+app.get('/api/health', (_request, response) => {
+  response.json({ status: 'ok', aiConfigured: Boolean(aiClient) });
+});
+
+app.post('/api/chat', chatLimiter, async (request, response) => {
+  const { messages } = request.body || {};
+  if (!Array.isArray(messages) || messages.length < 1 || messages.length > MAX_MESSAGES) {
+    response.status(400).json({ error: `messages must contain between 1 and ${MAX_MESSAGES} items.` });
+    return;
+  }
+
+  const validMessages = messages.every((message) =>
+    message &&
+    (message.role === 'user' || message.role === 'assistant') &&
+    typeof message.content === 'string' &&
+    message.content.trim().length > 0 &&
+    message.content.length <= MAX_MESSAGE_LENGTH
+  );
+  if (!validMessages) {
+    response.status(400).json({ error: 'Each message must have a supported role and non-empty text under 8,000 characters.' });
+    return;
+  }
+
+  if (!aiClient) {
+    response.status(503).json({ error: 'Live AI is not configured. Add ABLITERATION_API_KEY to the backend .env file.' });
+    return;
+  }
+
+  try {
+    const completion = await aiClient.chat.completions.create({
+      model: process.env.AI_MODEL || 'abliterated-model',
+      messages: [
+        {
+          role: 'system',
+          content: 'You are HACKBOT, a friendly, helpful chat assistant. Reply in the language the user writes in. Refuse requests that would help harm people, attack systems without permission, steal data or credentials, or create malware.',
+        },
+        ...messages,
+      ],
+      temperature: 0.4,
+      max_tokens: 1200,
+    });
+    const reply = completion.choices[0]?.message?.content;
+    if (typeof reply !== 'string' || !reply.trim() || reply.length > 30_000) {
+      response.status(502).json({ error: 'The configured AI provider returned an invalid response.' });
+      return;
+    }
+    response.json({ reply });
+  } catch (error) {
+    const status = error?.status;
+    const headers = error?.headers;
+    const retryAfter = typeof headers?.get === 'function'
+      ? headers.get('retry-after')
+      : headers?.['retry-after'];
+    console.error('Abliteration API request failed:', { name: error?.name, status });
+    if (status === 429) {
+      if (retryAfter && /^\d+$/.test(retryAfter)) response.set('Retry-After', retryAfter);
+      response.status(429).json({ error: 'The AI provider is rate-limiting requests. Please retry shortly.' });
+      return;
+    }
+    if (status === 401 || status === 403) {
+      response.status(502).json({ error: 'The AI provider rejected the backend API key. Check ABLITERATION_API_KEY.' });
+      return;
+    }
+    if (error?.name === 'APIConnectionTimeoutError') {
+      response.status(504).json({ error: 'The AI provider did not respond before the request timed out.' });
+      return;
+    }
+    response.status(502).json({ error: 'The configured AI provider could not complete the request.' });
+  }
+});
+
+// Serves the built frontend (run `npm run build` first).
+app.use(express.static(fileURLToPath(new URL('../dist', import.meta.url))));
+
+app.use((error, _request, response, _next) => {
+  if (error?.type === 'entity.parse.failed') {
+    response.status(400).json({ error: 'Request body must be valid JSON.' });
+    return;
+  }
+  if (error?.type === 'entity.too.large') {
+    response.status(413).json({ error: 'Request body is too large.' });
+    return;
+  }
+  console.error('Unhandled API error:', error);
+  response.status(500).json({ error: 'An unexpected server error occurred.' });
+});
+
+app.listen(port, () => {
+  console.log(`HACKBOT API listening on http://localhost:${port}`);
+});
