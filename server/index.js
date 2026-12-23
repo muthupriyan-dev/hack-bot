@@ -9,15 +9,32 @@ const app = express();
 const port = Number(process.env.PORT || 3001);
 const MAX_MESSAGES = 40;
 const MAX_MESSAGE_LENGTH = 8000;
-const apiKey = (process.env.AI_API_KEY || process.env.ABLITERATION_API_KEY)?.trim();
-const aiClient = apiKey
-  ? new OpenAI({
-      apiKey,
-      baseURL: process.env.AI_BASE_URL || 'https://api.abliteration.ai/v1',
-      timeout: 30_000,
-      maxRetries: 0,
-    })
-  : null;
+// One key per team member: AI_API_KEY (or ABLITERATION_API_KEY), then AI_API_KEY_2 ... AI_API_KEY_5.
+const apiKeys = [
+  process.env.AI_API_KEY || process.env.ABLITERATION_API_KEY,
+  ...[2, 3, 4, 5].map((n) => process.env[`AI_API_KEY_${n}`]),
+].map((key) => key?.trim()).filter(Boolean);
+const aiClients = apiKeys.map((apiKey) => new OpenAI({
+  apiKey,
+  baseURL: process.env.AI_BASE_URL || 'https://api.abliteration.ai/v1',
+  timeout: 30_000,
+  maxRetries: 0,
+}));
+
+// Tries each key in order. Moves on only when a key is invalid or out of credit/quota.
+async function createCompletion(params) {
+  let lastError;
+  for (const [index, client] of aiClients.entries()) {
+    try {
+      return await client.chat.completions.create(params);
+    } catch (error) {
+      if (![401, 402, 403, 429].includes(error?.status)) throw error;
+      console.warn(`API key ${index + 1} failed with status ${error.status}.`);
+      lastError = error;
+    }
+  }
+  throw lastError;
+}
 
 app.disable('x-powered-by');
 // Render sits behind a proxy; this lets the rate limit work per visitor.
@@ -34,7 +51,7 @@ const chatLimiter = rateLimit({
 });
 
 app.get('/api/health', (_request, response) => {
-  response.json({ status: 'ok', aiConfigured: Boolean(aiClient) });
+  response.json({ status: 'ok', aiConfigured: aiClients.length > 0 });
 });
 
 // Optional password so strangers cannot spend your AI credits.
@@ -44,9 +61,8 @@ function requireAccessCode(request, response, next) {
   response.status(401).json({ error: 'A correct access code is required.' });
 }
 
-// Account balance in USD (abliteration.ai only).
-app.get('/api/credits', requireAccessCode, async (_request, response) => {
-  if (!apiKey || process.env.AI_BASE_URL) return response.json({ remaining: null });
+// Total balance in USD across all keys (abliteration.ai only).
+async function readBalance(apiKey) {
   try {
     const result = await fetch('https://api.abliteration.ai/v1/credits', {
       headers: { Authorization: `Bearer ${apiKey}` },
@@ -54,10 +70,16 @@ app.get('/api/credits', requireAccessCode, async (_request, response) => {
     });
     const { data } = await result.json();
     const remaining = Number(data?.total_credits) - Number(data?.total_usage);
-    response.json({ remaining: result.ok && Number.isFinite(remaining) ? Math.max(0, remaining) : null });
+    return result.ok && Number.isFinite(remaining) ? Math.max(0, remaining) : null;
   } catch {
-    response.json({ remaining: null });
+    return null;
   }
+}
+
+app.get('/api/credits', requireAccessCode, async (_request, response) => {
+  if (process.env.AI_BASE_URL) return response.json({ remaining: null });
+  const balances = (await Promise.all(apiKeys.map(readBalance))).filter((value) => value !== null);
+  response.json({ remaining: balances.length ? balances.reduce((sum, value) => sum + value, 0) : null });
 });
 
 app.post('/api/chat', chatLimiter, requireAccessCode, async (request, response) => {
@@ -79,13 +101,13 @@ app.post('/api/chat', chatLimiter, requireAccessCode, async (request, response) 
     return;
   }
 
-  if (!aiClient) {
+  if (!aiClients.length) {
     response.status(503).json({ error: 'Live AI is not configured. Set AI_API_KEY or ABLITERATION_API_KEY on the server.' });
     return;
   }
 
   try {
-    const completion = await aiClient.chat.completions.create({
+    const completion = await createCompletion({
       model: process.env.AI_MODEL || 'abliterated-model',
       messages: [
         {
