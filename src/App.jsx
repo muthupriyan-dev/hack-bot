@@ -64,6 +64,8 @@ function App() {
   const [pendingPrompt, setPendingPrompt] = useState('');
   const [theme, setTheme] = useState(() => document.documentElement.dataset.theme || 'light');
   const refreshTimer = useRef(null);
+  const [balance, setBalance] = useState(null);
+  const [pending, setPending] = useState([]);
 
   const toggleTheme = () => {
     const nextTheme = theme === 'light' ? 'dark' : 'light';
@@ -99,6 +101,16 @@ function App() {
     return () => clearTimeout(timer);
   }, [refreshConversations]);
 
+  // Reload the balance at start and whenever a reply finishes.
+  const waiting = pending.length;
+  useEffect(() => {
+    if (!apiOnline) return;
+    fetch('/api/credits', { headers: { 'x-access-code': encodeURIComponent(readStorage('hackbot-code')) } })
+      .then((response) => response.ok ? response.json() : null)
+      .then((data) => { if (data) setBalance(data.remaining); })
+      .catch(() => {});
+  }, [apiOnline, waiting]);
+
   useEffect(() => {
     if (!notice) return undefined;
     refreshTimer.current = setTimeout(() => setNotice(''), 3500);
@@ -133,7 +145,6 @@ function App() {
   // Latest copy of each chat, so a late reply never overwrites newer changes.
   const latest = useRef(new Map());
   const deleted = useRef(new Set());
-  const [pending, setPending] = useState([]);
 
   const persistConversation = async (value) => {
     latest.current.set(value.id, value);
@@ -257,7 +268,7 @@ function App() {
           <button className="icon-btn mobile-menu" onClick={() => setMobileOpen(true)} aria-label="Open menu"><Menu size={20} /></button>
           <div className="breadcrumb"><b>Chat</b></div>
           <div className="topbar-right">
-            <div className={`status-pill ${apiOnline ? 'status-up' : ''}`}><span className="status-dot" />{apiOnline ? 'AI configured' : serverOnline ? 'AI setup needed' : 'Offline mode'}</div>
+            <div className={`status-pill ${apiOnline ? 'status-up' : ''}`}><span className="status-dot" />{balance !== null ? `$${balance.toFixed(2)} left` : apiOnline ? 'AI configured' : serverOnline ? 'AI setup needed' : 'Offline mode'}</div>
             <button className="icon-btn theme-toggle" onClick={toggleTheme} aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`} title={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`}>
               {theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
             </button>

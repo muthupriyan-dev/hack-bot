@@ -44,6 +44,22 @@ function requireAccessCode(request, response, next) {
   response.status(401).json({ error: 'A correct access code is required.' });
 }
 
+// Account balance in USD (abliteration.ai only).
+app.get('/api/credits', requireAccessCode, async (_request, response) => {
+  if (!apiKey || process.env.AI_BASE_URL) return response.json({ remaining: null });
+  try {
+    const result = await fetch('https://api.abliteration.ai/v1/credits', {
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(10_000),
+    });
+    const { data } = await result.json();
+    const remaining = Number(data?.total_credits) - Number(data?.total_usage);
+    response.json({ remaining: result.ok && Number.isFinite(remaining) ? Math.max(0, remaining) : null });
+  } catch {
+    response.json({ remaining: null });
+  }
+});
+
 app.post('/api/chat', chatLimiter, requireAccessCode, async (request, response) => {
   const { messages } = request.body || {};
   if (!Array.isArray(messages) || messages.length < 1 || messages.length > MAX_MESSAGES) {
