@@ -10,3 +10,6 @@ A simple AI chat bot (React + Vite + Express). Chats are saved in your browser.
 4. `npm run server`, then open http://localhost:3001
 
 Live replies need internet access.
+
+##live demo 
+https://hackbot-5yxw.onrender.com/
